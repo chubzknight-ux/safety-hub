@@ -1,0 +1,255 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#111418">
+<title>Safety Hub</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#111418;color:#eef1f4;font:15px system-ui,sans-serif;padding-bottom:150px}
+header{padding:12px 14px;font-weight:700;font-size:18px;border-bottom:3px solid #ffb000}
+main{padding:12px;max-width:640px;margin:auto}
+button,select,input{font:inherit;color:inherit;background:#222831;border:1px solid #3a4350;border-radius:8px;padding:9px 10px}
+input[type=checkbox]{width:20px;height:20px;accent-color:#ffb000}
+button.p{background:#ffb000;color:#111418;border-color:#ffb000;font-weight:700}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:8px}
+.row>.g{flex:1;min-width:0}
+.card{background:#1a1f26;border:1px solid #2c343e;border-radius:10px;padding:10px;margin-bottom:8px}
+.o{display:flex;gap:10px;align-items:flex-start}
+.o .g{flex:1;min-width:0;overflow-wrap:anywhere}
+small{color:#9aa6b4}
+.warn{background:#3a2c05;border-color:#ffb000}
+nav{position:fixed;bottom:0;left:0;right:0;display:flex;background:#1a1f26;border-top:1px solid #2c343e}
+nav button{flex:1;border:0;border-radius:0;background:none;padding:15px 0}
+nav button.on{color:#ffb000;font-weight:700}
+#bar{position:fixed;bottom:52px;left:0;right:0;background:#222831;border-top:2px solid #ffb000;padding:8px;display:none}
+#bar .row{margin:0;justify-content:center}
+table{width:100%;border-collapse:collapse}td{padding:5px 0;border-bottom:1px solid #2c343e}td+td{text-align:right}
+</style>
+</head>
+<body>
+<header>Safety Hub</header>
+<main id="app"></main>
+<div id="bar"></div>
+<nav>
+<button data-t="order">Order</button><button data-t="produk">Produk</button><button data-t="rekap">Rekap</button><button data-t="atur">Atur</button>
+</nav>
+<script src="pdf-lib.min.js"></script>
+<script>
+const MP=['Shopee','Tokopedia','TikTok Shop','Lazada','Blibli','Bukalapak','Lainnya'];
+const ST=['Baru','Dikirim ke WAG','Disiapkan','Dipickup','Selesai','Retur','Batal'];
+const $=s=>document.querySelector(s);
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const rp=n=>(n<0?'-':'')+'Rp'+Math.abs(Math.round(n||0)).toLocaleString('id-ID');
+const day=d=>{d=d||new Date();return new Date(d-d.getTimezoneOffset()*6e4).toISOString().slice(0,10)};
+const opt=(list,sel)=>list.map(x=>`<option${x===sel?' selected':''}>${esc(x)}</option>`).join('');
+
+let db,orders=[],products=[],fees={},tab='order',filter='Baru',q='',limit=50,sel=new Set(),ready=null,month=day().slice(0,7);
+
+/* ---------- penyimpanan (IndexedDB di HP) ---------- */
+const req=r=>new Promise((ok,no)=>{r.onsuccess=()=>ok(r.result);r.onerror=()=>no(r.error)});
+function openDB(){const r=indexedDB.open('safety-hub',1);r.onupgradeneeded=()=>{const d=r.result;d.createObjectStore('orders',{keyPath:'id'});d.createObjectStore('files',{keyPath:'id'});d.createObjectStore('products',{keyPath:'id'});d.createObjectStore('conf',{keyPath:'id'})};return req(r)}
+function write(stores,fn){return new Promise((ok,no)=>{const t=db.transaction(stores,'readwrite');t.oncomplete=ok;t.onerror=t.onabort=()=>no(t.error);fn(n=>t.objectStore(n))})}
+const all=n=>req(db.transaction(n).objectStore(n).getAll());
+const get=(n,id)=>req(db.transaction(n).objectStore(n).get(id));
+const saveOrders=list=>write(['orders'],s=>list.forEach(o=>s('orders').put(o)));
+
+/* ---------- upload ---------- */
+async function sha(buf){const h=await crypto.subtle.digest('SHA-256',buf);return[...new Uint8Array(h)].slice(0,12).map(b=>b.toString(16).padStart(2,'0')).join('')}
+async function upload(files,mp,split){
+  let added=0,dup=0,bad=[];
+  const have=new Set(orders.map(o=>o.id));
+  for(const [i,f] of [...files].entries()){
+    busy(`Membaca file ${i+1}/${files.length}...`);
+    try{
+      const buf=await f.arrayBuffer(),h=await sha(buf);
+      const src=await PDFLib.PDFDocument.load(buf);
+      const n=split?src.getPageCount():1;
+      const news=[];
+      for(let p=0;p<n;p++){
+        const id=h+(split?'-'+p:'-all');
+        if(have.has(id)){dup++;continue}
+        let data=buf;
+        if(split&&n>1){const d=await PDFLib.PDFDocument.create();const[pg]=await d.copyPages(src,[p]);d.addPage(pg);data=await d.save()}
+        news.push([{id,mp,name:f.name.replace(/\.pdf$/i,'')+(n>1?` (hal ${p+1})`:''),date:day(),ts:Date.now()+added+news.length,status:'Baru',prod:'',qty:1,jual:0,modal:0,fee:fees[mp]||0,paid:false,note:''},new Blob([data],{type:'application/pdf'})]);
+        have.add(id);
+      }
+      await write(['orders','files'],s=>news.forEach(([o,b])=>{s('orders').put(o);s('files').put({id:o.id,blob:b})}));
+      news.forEach(([o])=>orders.push(o));added+=news.length;
+    }catch(e){bad.push(f.name)}
+  }
+  filter='Baru';render();
+  alert(`${added} resi masuk.`+(dup?`\n${dup} sudah pernah diupload, dilewati.`:'')+(bad.length?`\nGagal dibaca: ${bad.join(', ')}`:''));
+}
+function busy(t){$('#app').innerHTML=`<div class="card">${esc(t)}</div>`}
+
+/* ---------- kirim ke WA ---------- */
+async function prepare(){
+  const list=orders.filter(o=>sel.has(o.id)).sort((a,b)=>a.ts-b.ts);
+  $('#bar').innerHTML='<div class="row">Menggabungkan PDF...</div>';
+  try{
+    const out=await PDFLib.PDFDocument.create();
+    for(const o of list){
+      const f=await get('files',o.id);
+      if(!f)throw new Error('PDF "'+o.name+'" tidak ada');
+      const d=await PDFLib.PDFDocument.load(await f.blob.arrayBuffer());
+      (await out.copyPages(d,d.getPageIndices())).forEach(p=>out.addPage(p));
+    }
+    const file=new File([await out.save()],`resi-${day()}-${list.length}order.pdf`,{type:'application/pdf'});
+    const sum={};
+    list.forEach(o=>{const p=products.find(x=>x.id===o.prod);if(p)sum[p.name]=(sum[p.name]||0)+o.qty});
+    const text=`Resi ${day()} : ${list.length} order, mohon disiapkan.`+Object.entries(sum).map(([k,v])=>`\n- ${k}: ${v}`).join('');
+    ready={file,text,ids:list.map(o=>o.id)};
+  }catch(e){alert('Gagal: '+e.message)}
+  renderBar();
+}
+async function share(){
+  const d={files:[ready.file],text:ready.text};
+  if(navigator.canShare&&navigator.canShare(d)){
+    try{await navigator.share(d)}catch(e){if(e.name!=='AbortError')alert('Gagal membuka menu bagikan, pakai tombol Download.');return}
+  }else{download(ready.file,ready.file.name);alert('HP/browser ini tidak bisa bagikan langsung. PDF sudah didownload, lampirkan manual di grup WA.')}
+  if(confirm('Sudah terkirim ke grup WA? Tekan OK untuk tandai "Dikirim ke WAG".')){
+    const list=orders.filter(o=>ready.ids.includes(o.id)&&o.status==='Baru');
+    list.forEach(o=>o.status='Dikirim ke WAG');await saveOrders(list);sel.clear();ready=null;render();
+  }
+}
+function download(blob,name){const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),60000)}
+
+/* ---------- hitungan ---------- */
+const dead=o=>o.status==='Retur'||o.status==='Batal';
+const omzet=o=>o.jual*o.qty, modal=o=>o.modal*o.qty, potongan=o=>omzet(o)*o.fee/100;
+function setProduct(o,id){const p=products.find(x=>x.id===id);o.prod=p?p.id:'';o.jual=p?p.jual:0;o.modal=p?p.modal:0}
+
+/* ---------- tampilan ---------- */
+const shown=()=>orders.filter(o=>(filter==='Semua'||o.status===filter)&&(o.name+' '+o.mp+' '+o.note+' '+o.date).toLowerCase().includes(q.toLowerCase())).sort((a,b)=>b.ts-a.ts);
+const prodOpts=id=>'<option value="">- pilih produk -</option>'+products.map(p=>`<option value="${p.id}"${p.id===id?' selected':''}>${esc(p.name)}</option>`).join('');
+
+function listHTML(){
+  const l=shown();
+  return l.slice(0,limit).map(o=>`<div class="card" data-id="${o.id}">
+<div class="o"><input type="checkbox" data-a="pick"${sel.has(o.id)?' checked':''}>
+<div class="g"><b>${esc(o.name)}</b><br><small>${esc(o.mp)} · ${o.date}</small></div><button data-a="view">PDF</button></div>
+<div class="row" style="margin:8px 0 0"><select class="g" data-f="prod">${prodOpts(o.prod)}</select><input data-f="qty" type="number" min="1" value="${o.qty}" style="width:62px" aria-label="Jumlah"></div>
+<div class="row" style="margin:8px 0 0"><select class="g" data-f="status">${opt(ST,o.status)}</select><input class="g" data-f="note" placeholder="Catatan" value="${esc(o.note)}"></div>
+</div>`).join('')+(l.length>limit?'<button data-a="more">Tampilkan lagi</button>':'')+(l.length?'':'<small>Belum ada order di sini.</small>');
+}
+const views={
+order(){
+  const baru=orders.filter(o=>o.status==='Baru').length;
+  return `<div class="card"><div class="row"><select id="mp" class="g">${opt(MP,localStorage.mp)}</select><button class="p" data-a="up">+ Upload resi PDF</button></div>
+<label class="row" style="margin:0"><input type="checkbox" id="split"${localStorage.split==='0'?'':' checked'}> 1 halaman = 1 order</label>
+<input type="file" id="file" accept="application/pdf" multiple hidden></div>
+${baru?`<div class="card warn">${baru} resi belum dikirim ke WAG</div>`:''}
+<div class="row"><select id="filter">${['Semua',...ST].map(s=>`<option value="${s}"${s===filter?' selected':''}>${s} (${s==='Semua'?orders.length:orders.filter(o=>o.status===s).length})</option>`).join('')}</select><input id="q" class="g" placeholder="Cari" value="${esc(q)}"></div>
+<div class="row"><button data-a="all">Pilih semua / batal</button></div>
+<div id="list">${listHTML()}</div>`;
+},
+produk(){
+  return `<div class="card"><div class="row"><input id="pn" class="g" placeholder="Nama + ukuran, mis. Boots A 42"></div>
+<div class="row"><input id="pm" class="g" type="number" placeholder="Harga modal"><input id="pj" class="g" type="number" placeholder="Harga jual"></div><button class="p" data-a="addp">Tambah produk</button></div>`+
+  products.map(p=>`<div class="card o" data-id="${p.id}"><div class="g"><b>${esc(p.name)}</b><br><small>Modal ${rp(p.modal)} · Jual ${rp(p.jual)}</small></div><button data-a="editp">Ubah</button><button data-a="delp">Hapus</button></div>`).join('');
+},
+rekap(){
+  const m=orders.filter(o=>o.date.startsWith(month)),ok=m.filter(o=>!dead(o));
+  const s=f=>ok.reduce((a,o)=>a+f(o),0);
+  const utang=orders.filter(o=>!dead(o)&&!o.paid),kosong=ok.filter(o=>!o.prod).length;
+  const row=(a,b)=>`<tr><td>${a}</td><td>${b}</td></tr>`;
+  return `<div class="row"><input type="month" id="month" value="${month}"></div>
+${kosong?`<div class="card warn">${kosong} order belum dipilih produknya, jadi belum masuk hitungan uang.</div>`:''}
+<div class="card"><table>${row('Order jalan',ok.length)}${row('Retur / batal',m.length-ok.length)}${row('Omzet',rp(s(omzet)))}${row('Modal',rp(s(modal)))}${row('Potongan marketplace',rp(s(potongan)))}${row('<b>Perkiraan untung</b>',`<b>${rp(s(o=>o.prod?omzet(o)-modal(o)-potongan(o):0))}</b>`)}</table></div>
+<div class="card"><table>${MP.filter(x=>m.some(o=>o.mp===x)).map(x=>row(x,m.filter(o=>o.mp===x).length+' order')).join('')||row('Belum ada order','')}</table></div>
+<div class="card">Tagihan supplier belum lunas (semua bulan)<br><b style="font-size:22px">${rp(utang.reduce((a,o)=>a+modal(o),0))}</b><br><small>${utang.length} order</small><br><button data-a="paid">Tandai semua lunas</button></div>
+<button data-a="csv">Download Excel (CSV)</button>`;
+},
+atur(){
+  return `<div class="card"><b>Potongan marketplace (%)</b><br><small>Isi sesuai tagihan di seller center. Berlaku untuk upload berikutnya.</small>${MP.map(x=>`<div class="row" style="margin-top:8px"><span class="g">${x}</span><input type="number" step="0.1" min="0" data-fee="${x}" value="${fees[x]||''}" style="width:90px"></div>`).join('')}</div>
+<div class="card"><b>Backup</b><br><small>Data cuma ada di HP ini. Backup rutin. File backup berisi order dan produk, tanpa PDF resi.</small>
+<div class="row" style="margin-top:8px"><button data-a="backup">Backup</button><button data-a="restore">Pulihkan</button><input type="file" id="rfile" accept=".json" hidden></div></div>
+<div class="card"><b>Hemat memori</b><br><small>Hapus PDF order Selesai/Batal yang lebih dari 30 hari. Angka rekap tetap ada.</small><br><button data-a="clean">Bersihkan PDF lama</button></div>`;
+}};
+
+function render(){
+  $('#app').innerHTML=views[tab]();
+  document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('on',b.dataset.t===tab));
+  renderBar();
+}
+function renderBar(){
+  const b=$('#bar');
+  b.style.display=tab==='order'&&sel.size?'block':'none';
+  b.innerHTML=ready
+   ?`<div class="row"><button class="p" data-a="share">Kirim ke WA (${ready.ids.length})</button><button data-a="dl">Download</button><button data-a="cancel">Tutup</button></div>`
+   :`<div class="row"><button class="p" data-a="prep">Siapkan ${sel.size} resi</button><select id="bst"><option value="">Ubah status</option>${opt(ST)}</select><select id="bpr" style="max-width:140px"><option value="">Set produk</option>${products.map(p=>`<option value="${p.id}">${esc(p.name)}</option>`).join('')}</select><button data-a="del">Hapus</button></div>`;
+}
+
+/* ---------- aksi ---------- */
+const actions={
+  up:()=>$('#file').click(),
+  more:()=>{limit+=50;$('#list').innerHTML=listHTML()},
+  all(){const l=shown();const on=!l.every(o=>sel.has(o.id));l.forEach(o=>on?sel.add(o.id):sel.delete(o.id));ready=null;render()},
+  async view(id){const f=await get('files',id);if(!f)return alert('PDF sudah dibersihkan.');download(f.blob,'resi.pdf')},
+  prep:prepare,share,dl:()=>download(ready.file,ready.file.name),
+  cancel(){ready=null;renderBar()},
+  async del(){if(!confirm(`Hapus ${sel.size} order?`))return;await write(['orders','files'],s=>sel.forEach(id=>{s('orders').delete(id);s('files').delete(id)}));orders=orders.filter(o=>!sel.has(o.id));sel.clear();render()},
+  async addp(){const name=$('#pn').value.trim();if(!name)return alert('Isi nama produk.');const p={id:'p'+Date.now(),name,modal:+$('#pm').value||0,jual:+$('#pj').value||0};await write(['products'],s=>s('products').put(p));products.push(p);render()},
+  async editp(id){const p=products.find(x=>x.id===id);const m=prompt('Harga modal',p.modal);if(m===null)return;const j=prompt('Harga jual',p.jual);if(j===null)return;p.modal=+m||0;p.jual=+j||0;await write(['products'],s=>s('products').put(p));render()},
+  async delp(id){if(!confirm('Hapus produk ini? Angka di order lama tetap.'))return;await write(['products'],s=>s('products').delete(id));products=products.filter(p=>p.id!==id);render()},
+  async paid(){const l=orders.filter(o=>!dead(o)&&!o.paid&&o.prod);if(!l.length||!confirm(`Tandai ${l.length} order sudah dibayar ke supplier?`))return;l.forEach(o=>o.paid=true);await saveOrders(l);render()},
+  csv(){
+    const c=v=>{let s=String(v??'');if(/^[=+\-@]/.test(s)&&typeof v==='string')s="'"+s;return '"'+s.replace(/"/g,'""')+'"'};
+    const rows=[['Tanggal','Marketplace','Resi','Produk','Qty','Harga Jual','Modal','Potongan %','Status','Lunas Supplier','Catatan'],...orders.filter(o=>o.date.startsWith(month)).map(o=>[o.date,o.mp,o.name,products.find(p=>p.id===o.prod)?.name||'',o.qty,o.jual,o.modal,o.fee,o.status,o.paid?'Ya':'Belum',o.note])];
+    download(new Blob(['﻿'+rows.map(r=>r.map(c).join(',')).join('\r\n')],{type:'text/csv'}),`rekap-${month}.csv`);
+  },
+  backup(){download(new Blob([JSON.stringify({orders,products,fees})],{type:'application/json'}),`backup-resi-${day()}.json`)},
+  restore:()=>$('#rfile').click(),
+  async clean(){const old=day(new Date(Date.now()-30*864e5));const l=orders.filter(o=>(o.status==='Selesai'||o.status==='Batal')&&o.date<old);await write(['files'],s=>l.forEach(o=>s('files').delete(o.id)));alert(`PDF dari ${l.length} order dibersihkan.`)}
+};
+document.addEventListener('click',e=>{
+  const t=e.target.closest('[data-t]');
+  if(t){tab=t.dataset.t;sel.clear();ready=null;return render()}
+  const a=e.target.closest('[data-a]');if(!a)return;
+  const id=a.closest('[data-id]')?.dataset.id;
+  if(a.dataset.a==='pick'){a.checked?sel.add(id):sel.delete(id);ready=null;return renderBar()}
+  actions[a.dataset.a](id);
+});
+document.addEventListener('input',e=>{if(e.target.id==='q'){q=e.target.value;limit=50;$('#list').innerHTML=listHTML()}});
+document.addEventListener('change',async e=>{
+  const t=e.target;
+  if(t.id==='file'){if(t.files.length)await upload(t.files,$('#mp').value,$('#split').checked)}
+  else if(t.id==='mp')localStorage.mp=t.value;
+  else if(t.id==='split')localStorage.split=t.checked?'1':'0';
+  else if(t.id==='filter'){filter=t.value;limit=50;sel.clear();ready=null;render()}
+  else if(t.id==='month'){month=t.value||day().slice(0,7);render()}
+  else if(t.id==='bst'||t.id==='bpr'){
+    if(!t.value)return;const l=orders.filter(o=>sel.has(o.id));
+    l.forEach(o=>t.id==='bst'?o.status=t.value:setProduct(o,t.value));
+    await saveOrders(l);if(t.id==='bst')sel.clear();render();
+  }
+  else if(t.dataset.fee){fees[t.dataset.fee]=+t.value||0;await write(['conf'],s=>s('conf').put({id:'fees',v:fees}))}
+  else if(t.id==='rfile'){
+    try{
+      const d=JSON.parse(await t.files[0].text());
+      if(!Array.isArray(d.orders)||!Array.isArray(d.products))throw 0;
+      if(!confirm(`Pulihkan ${d.orders.length} order dan ${d.products.length} produk? Data dengan ID sama akan ditimpa.`))return;
+      await write(['orders','products','conf'],s=>{d.orders.forEach(o=>s('orders').put(o));d.products.forEach(p=>s('products').put(p));s('conf').put({id:'fees',v:d.fees||{}})});
+      await load();render();
+    }catch{alert('File backup tidak valid.')}
+  }
+  else if(t.dataset.f){
+    const o=orders.find(x=>x.id===t.closest('[data-id]').dataset.id),f=t.dataset.f;
+    if(f==='prod')setProduct(o,t.value);else if(f==='qty')o.qty=Math.max(1,parseInt(t.value)||1);else o[f]=t.value;
+    await saveOrders([o]);
+    if(f==='status'){sel.delete(o.id);ready=null;render()}else if(ready){ready=null;renderBar()}
+  }
+});
+async function load(){orders=await all('orders');products=await all('products');fees=(await get('conf','fees'))?.v||{}}
+(async()=>{
+  try{db=await openDB();await load();render()}catch(e){$('#app').textContent='Penyimpanan browser tidak bisa dibuka. Jangan pakai mode penyamaran.'}
+  navigator.storage?.persist?.();
+  if('serviceWorker'in navigator)navigator.serviceWorker.register('sw.js').catch(()=>{});
+})();
+</script>
+</body>
+</html>
