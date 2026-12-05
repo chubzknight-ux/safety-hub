@@ -81,8 +81,11 @@ async function upload(files,mp,split){
       news.forEach(([o])=>orders.push(o));added+=news.length;
     }catch(e){bad.push(f.name)}
   }
-  filter='Baru';render();
-  alert(`${added} resi masuk.`+(dup?`\n${dup} sudah pernah diupload, dilewati.`:'')+(bad.length?`\nGagal dibaca: ${bad.join(', ')}`:''));
+  filter='Baru';
+  if(dup||bad.length)alert(`${added} resi masuk.`+(dup?`\n${dup} sudah pernah diupload, dilewati.`:'')+(bad.length?`\nGagal dibaca: ${bad.join(', ')}`:''));
+  // langsung pilih semua resi Baru dan siapkan, tinggal tap Kirim ke WA
+  sel=new Set(orders.filter(o=>o.status==='Baru').map(o=>o.id));ready=null;render();
+  if(sel.size)await prepare();
 }
 function busy(t){$('#app').innerHTML=`<div class="card">${esc(t)}</div>`}
 
